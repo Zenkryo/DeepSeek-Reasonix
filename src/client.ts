@@ -1,5 +1,6 @@
 import { type EventSourceMessage, createParser } from "eventsource-parser";
 import { loadRateLimit, resolveBaseUrlEnv } from "./config.js";
+import { isDeepSeekHost } from "./loop/errors.js";
 import { type RetryOptions, fetchWithRetry } from "./retry.js";
 import type { ChatMessage, ChatRequestOptions, RawUsage, ToolCall, ToolSpec } from "./types.js";
 
@@ -219,14 +220,20 @@ export class DeepSeekClient {
     if (opts.temperature !== undefined) payload.temperature = opts.temperature;
     if (opts.maxTokens !== undefined) payload.max_tokens = opts.maxTokens;
     if (opts.responseFormat) payload.response_format = opts.responseFormat;
-    // V4 thinking-mode toggle: lives under `extra_body.thinking.type` per
-    // DeepSeek's docs. Docs also note that in thinking mode `temperature`,
-    // `top_p`, `presence_penalty`, `frequency_penalty` are silently
-    // ignored — we don't strip them here because the server's explicit
-    // "setting won't report an error" contract means leaving them in is
-    // safe and keeps the request payload diffable against OpenAI tooling.
+    // V4 thinking-mode toggle.  DeepSeek's native API expects this under
+    // `extra_body.thinking.type` per its docs.  Third-party API gateways
+    // (e.g. apimesh) do not recognise `extra_body` and will not promote
+    // the nested field, causing the upstream API to reject the request when
+    // `reasoning_effort` is present without `thinking`.  For non-DeepSeek
+    // endpoints we place `thinking` at the top level so gateways can
+    // transparently proxy it.  Azure is excluded because it rejects the
+    // field with 400.
     if (opts.thinking && !this._isAzureEndpoint()) {
-      payload.extra_body = { thinking: { type: opts.thinking } };
+      if (isDeepSeekHost(this.baseUrl)) {
+        payload.extra_body = { thinking: { type: opts.thinking } };
+      } else {
+        payload.thinking = { type: opts.thinking };
+      }
     }
     if (opts.reasoningEffort) {
       payload.reasoning_effort = opts.reasoningEffort;
